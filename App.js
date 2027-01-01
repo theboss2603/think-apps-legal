@@ -1933,6 +1933,13 @@ function rankingRows(archive,period,now=Date.now()) {
   return [...map.values()].map(r=>({...r,avg:r.darts?3*r.points/r.darts:0,bestAvg:Math.max(0,...r.matches.map(({stat})=>stat.darts?3*stat.points/stat.darts:0)),high:Math.max(0,...r.matches.map(({m,i,stat})=>m.highestScore?.[i]??stat.best??0)),matches:r.matches.sort((a,b)=>b.m.finishedAt-a.m.finishedAt)})).sort((a,b)=>b.bestAvg-a.bestAvg||b.avg-a.avg||b.w-a.w||a.name.localeCompare(b.name));
 }
 function lastVisit(match,i){const v=(match.turns||[]).filter(x=>x.player===i).slice(-1)[0];return v?(v.bust?0:v.points):'–';}
+// A placement finish is not a new leg. Rebuild remaining points from the committed leg ledger.
+function placementScores(match, ledger=match.currentLegStats, placements=match.placements||[]) {
+  return match.scores.map((score,i)=>placements.includes(i)?0:Math.max(0,Number(match.gameMode)-Number(ledger[i].points)));
+}
+function BoardTurnPanel({label,value,height,side,outerWidth}) {
+  return <View style={[lux.frame,{height,width:'100%',padding:0,justifyContent:'center',alignItems:side==='left'?'flex-start':'flex-end'}]}><View style={{width:outerWidth,alignItems:'center',justifyContent:'center',paddingHorizontal:2}}><Text numberOfLines={2} adjustsFontSizeToFit style={{color:'#FFE58A',fontSize:10,fontWeight:'900',textAlign:'center'}}>{label}</Text><Text numberOfLines={1} adjustsFontSizeToFit style={{color:'#FFF0A0',fontSize:Math.min(34,height*.42),fontWeight:'900',textShadowColor:'#FFB900',textShadowRadius:8}}>{value}</Text></View></View>;
+}
 function TurnBox({label,value,height}){return <View style={[lux.frame,{height,padding:1,justifyContent:'center',alignItems:'center'}]}><Text numberOfLines={2} adjustsFontSizeToFit style={{color:'#FFE58A',fontSize:9,fontWeight:'900',textAlign:'center'}}>{label}</Text><Text style={{color:'#FFF0A0',fontSize:Math.min(23,(height||55)*.43),fontWeight:'900',textShadowColor:'#FFB900',textShadowRadius:8}}>{value}</Text></View>;}
 function RemainingPulse({value,size=64,checkout=false,success=false}) {
  const a=useRef(new Animated.Value(1)).current;
@@ -2647,12 +2654,14 @@ if (
 
 if (win) legs[i] += 1;
 
-const qualified = win && (match.placementPlay || legs[i] >= match.legsToWin);
+const placing = match.winner !== null || !!match.placementPlay;
+const qualified = win && (placing || legs[i] >= match.legsToWin);
 const matchWon = qualified && match.winner === null;
 const placements = qualified ? [...(match.placements||[]),i] : (match.placements||[]);
-const placementDone = match.placementPlay && placements.length >= players;
+const placementDone = placing && placements.length >= players;
 const pending = matchWon && players>1;
-const nextLeg = win && !matchWon && !match.placementPlay;
+// A new leg is legal only before the match has a winner.
+const nextLeg = win && match.winner === null && !matchWon && !match.placementPlay;
 const nextEligible = from => {for(let k=1;k<=players;k++){const j=(from+k)%players;if(!placements.includes(j))return j;}return from;};
 const nextStarter = nextEligible(match.legStarter);
 
@@ -2685,7 +2694,7 @@ setMatch({
   ...match,
   turns: [...(match.turns||[]), {player:i, leg:match.legNumber, startScore:match.scores[i], checkout:win, hits, points:p, bust}],
   finishedAt: (matchWon&&!pending)||placementDone ? Date.now() : null,
-  placements, placementPending: pending, placementPlay: !!match.placementPlay&&!placementDone,
+  placements, placementPending: pending, placementPlay: placing&&!placementDone,
   legStats,
   highestCheckout,
 highestScore,
@@ -2694,7 +2703,7 @@ highestScore,
         () => ({ points: 0, darts: 0 }))
     : currentLegStats,
   legs,
-  scores: nextLeg ? scores.map((v,j)=>placements.includes(j)?v:game) : scores,
+  scores: placing || matchWon ? placementScores({...match,scores},currentLegStats,placements) : nextLeg ? scores.map(()=>match.gameMode) : scores,
   stats,
   hits: [],
   last: nextLeg ? null : {
@@ -2705,7 +2714,7 @@ highestScore,
   },
   legNumber: match.legNumber + (nextLeg ? 1 : 0),
   legStarter: nextLeg ? nextStarter : match.legStarter,
-  active: nextLeg ? nextStarter : match.placementPlay && qualified && !placementDone ? nextEligible(i) : win ? i : nextEligible(i),
+  active: nextLeg ? nextStarter : placing && qualified && !placementDone ? nextEligible(i) : win ? i : nextEligible(i),
   winner: matchWon ? i : match.winner
 });
 
@@ -3259,9 +3268,12 @@ const checkout = (() => {
  </View>;
 })}
 </View>
-<View style={[s.row,{height:boardHeight,flexShrink:0,gap:3,alignItems:'center'}]}>
-<View style={{flex:1,minWidth:0,height:boardHeight,justifyContent:'center',gap:2}}><TurnBox label={t('CURRENT TURN','AKTUÁLNY HOD')} value={total} height={boardHeight/3-2}/>{checkout.length>0&&<TurnBox label={t('HIGHEST TURN','NAJVYŠŠÍ NÁHOD')} value={match.highestScore?.[match.active]??0} height={boardHeight/3-2}/>}<TurnBox label={t('LAST TURN','POSLEDNÝ NÁHOD')} value={lastVisit(match,match.active)} height={boardHeight/3-2}/></View>
-<Board hits={shown} size={boardSize}/><View style={{flex:1,minWidth:0,height:boardHeight,justifyContent:'center'}}>{checkout.length?<CheckoutHint shots={checkout} t={t} height={boardHeight}/>:<TurnBox label={t('HIGHEST TURN','NAJVYŠŠÍ NÁHOD')} value={match.highestScore?.[match.active]??0} height={boardHeight/3-2}/>}</View></View>
+<View style={{height:boardHeight,flexShrink:0,justifyContent:'center'}}>
+<View style={{height:boardSize,flexDirection:'row',gap:2}}>
+<View style={{flex:1,gap:2}}>{[[t('CURRENT TURN','AKTUÁLNY HOD'),total],...(checkout.length?[[t('HIGHEST TURN','NAJVYŠŠÍ NÁHOD'),match.highestScore?.[match.active]??0]]:[]),[t('LAST TURN','POSLEDNÝ NÁHOD'),lastVisit(match,match.active)]].map(([label,value])=><BoardTurnPanel key={label} label={label} value={value} height={(boardSize-(checkout.length?4:2))/(checkout.length?3:2)} side="left" outerWidth={(width-18-boardSize)/2-3}/>)}</View>
+<View style={{flex:1,justifyContent:'center'}}>{checkout.length?<View style={[lux.frame,{height:boardSize,alignItems:'flex-end',justifyContent:'center',padding:0}]}><View style={{width:(width-18-boardSize)/2-3}}><CheckoutHint shots={checkout} t={t} height={boardSize}/></View></View>:<BoardTurnPanel label={t('HIGHEST TURN','NAJVYŠŠÍ NÁHOD')} value={match.highestScore?.[match.active]??0} height={boardSize} side="right" outerWidth={(width-18-boardSize)/2-3}/>}</View>
+<View pointerEvents="none" style={{position:'absolute',left:'50%',marginLeft:-(boardSize+4)/2,top:-2,width:boardSize+4,height:boardSize+4,borderRadius:(boardSize+4)/2,borderWidth:2,borderColor:'#D4AF37',backgroundColor:'#080808',alignItems:'center',justifyContent:'center',zIndex:5,elevation:6}}><Board hits={shown} size={boardSize}/></View>
+</View></View>
           <View style={[s.row,{flexShrink:0,gap:3,height:dartHeight}]}>
 
            {[0, 1, 2].map(i => (
@@ -3544,7 +3556,7 @@ marginBottom: 8
     ))}
 
     <View style={{gap:3,marginTop:5}}>{resultOrder(match).map((j,k)=><View key={j} style={{flexDirection:'row',alignItems:'center',borderWidth:1,borderColor:(['#D4AF37','#C0C0C0','#CD7F32','#555'][k]||'#555'),borderRadius:7,padding:4}}><Animated.Text style={{color:(['#FFE58A','#C0C0C0','#CD7F32','#DDD'][k]||'#DDD'),fontWeight:'900',opacity:k===0?victoryPulse.interpolate({inputRange:[1,1.08],outputRange:[.65,1]}):1}}>{k===0?'♛ ':''}{k+1}. </Animated.Text><Animated.Text numberOfLines={1} style={{flex:1,color:'#FFE58A',fontWeight:'bold',opacity:k===0?victoryPulse.interpolate({inputRange:[1,1.08],outputRange:[.35,1]}):1}}>{match.playerNames[j]}</Animated.Text><Text style={{color:G}}>{match.placements?.includes(j)?`${match.legs[j]} LEG`:`${match.scores[j]} ${t('pts','bodov')}`}</Text></View>)}</View>
-    {match.placementPending ? <View style={{gap:5,marginTop:6}}><Text style={s.title}>{t('Play for remaining places?','Dohrať o ďalšie umiestnenia?')}</Text><Text style={[s.sub,{fontSize:11}]}>{t('(If not, remaining places are ranked by points left. Fewer points means a better place.)','(Ak nie, ďalšie miesta sa určia podľa zostávajúcich bodov. Menej bodov znamená lepšie umiestnenie.)')}</Text><View style={s.row}><Button selected label={t('YES','ÁNO')} onPress={()=>{const active=(match.winner+1)%players;setMatch({...match,placementPending:false,placementPlay:true,active,finishedAt:null});setHistory([]);setShowVictory(false);setPage('game');}}/><Button label={t('NO','NIE')} onPress={()=>setMatch({...match,placementPending:false,finishedAt:Date.now()})}/></View></View>:<>
+    {match.placementPending ? <View style={{gap:5,marginTop:6}}><Text style={s.title}>{t('Play for remaining places?','Dohrať o ďalšie umiestnenia?')}</Text><Text style={[s.sub,{fontSize:11}]}>{t('(If not, remaining places are ranked by points left. Fewer points means a better place.)','(Ak nie, ďalšie miesta sa určia podľa zostávajúcich bodov. Menej bodov znamená lepšie umiestnenie.)')}</Text><View style={s.row}><Button selected label={t('YES','ÁNO')} onPress={()=>{const active=(match.winner+1)%players;setMatch({...match,placementPending:false,placementPlay:true,active,scores:placementScores(match),finishedAt:null});setHistory([]);setShowVictory(false);setPage('game');}}/><Button label={t('NO','NIE')} onPress={()=>setMatch({...match,placementPending:false,finishedAt:Date.now()})}/></View></View>:<>
     <TouchableOpacity
       onPress={async () => {
         setShowVictory(false);
